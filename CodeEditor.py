@@ -179,6 +179,9 @@ class CodeEditor(QPlainTextEdit):
             self.completer.popup().setCurrentIndex(
                 self.completer.completionModel().index(0, 0))
 
+        self.show_completions()
+
+    def show_completions(self):
         cr = self.cursorRect()
         cr.setWidth(self.completer.popup().sizeHintForColumn(0) +
                     self.completer.popup().verticalScrollBar().sizeHint().width())
