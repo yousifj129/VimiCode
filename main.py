@@ -4,14 +4,12 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QTextEdit, QTreeView,
 							   QFileSystemModel, QSplitter, QVBoxLayout, QWidget, 
 							   QMenuBar, QMenu, QFileDialog, QCompleter
 							   , QTabWidget, QMessageBox,QInputDialog)
-from PySide6.QtCore import Qt, QDir, QStringListModel,QPoint
+from PySide6.QtCore import Qt, QDir, QStringListModel, QPoint, QTimer
 from PySide6.QtGui import QAction,QKeySequence, QShortcut
 import jedi
 from PySide6.QtWidgets import QCompleter
 import subprocess
 
-import jedi.api
-import jedi.api.environment
 from Terminal import Terminal
 from CodeEditor import CodeEditor
 class TextEditor(QMainWindow):
@@ -49,7 +47,12 @@ class TextEditor(QMainWindow):
 		self.tab_widget = QTabWidget()
 		self.tab_widget.setTabsClosable(True)
 		self.completer = QCompleter(self)
-		self.completer.setModel(QStringListModel())
+		self.completer.setModel(QStringListModel(self.completer))
+		self.completion_timer = QTimer(self)
+		self.completion_timer.setSingleShot(True)
+		self.completion_timer.setInterval(200)
+		self.completion_timer.timeout.connect(self.update_completer)
+		self.tab_widget.currentChanged.connect(self.completion_tab_changed)
 
 	def setup_terminal(self):
 		self.terminal = Terminal(self)
@@ -128,44 +131,48 @@ class TextEditor(QMainWindow):
 				new_tab.setPlainText(content)
 				new_tab.file_path = file_path
 				new_tab.setCompleter(self.completer)
-				new_tab.blockCountChanged.connect(self.update_completer)
 				new_tab.setFont(self.cfont)
-				new_tab.textChanged.connect(self.updateCompleterWords)
+				new_tab.textChanged.connect(self.schedule_completion)
 				tab_name = os.path.basename(file_path)
 				self.tab_widget.addTab(new_tab, tab_name)
 				self.tab_widget.setCurrentWidget(new_tab)
 				new_tab.convert_spaces_to_tabs()
 
-			
-				self.update_completer()
-			
 	def update_terminal_directory(self, directory):
 		self.terminal.change_directory(directory)
 
 	def close_tab(self, index):
 		self.tab_widget.removeTab(index)
-	blockCounter = 5
+
+	def completion_tab_changed(self):
+		self.completion_timer.stop()
+		self.completer.setCompletionPrefix("")
+		self.completer.model().setStringList([])
+		self.schedule_completion()
+
+	def schedule_completion(self):
+		tab = self.tab_widget.currentWidget()
+		if isinstance(tab, CodeEditor) and tab.file_path.endswith('.py'):
+			# One idle refresh covers both the newline and its auto-indentation.
+			self.completion_timer.start()
+
 	def update_completer(self):
-		self.blockCounter += 1
-		if self.blockCounter >= 5:
-			current_tab = self.tab_widget.currentWidget()
-			if isinstance(current_tab, CodeEditor) and current_tab.file_path.endswith('.py'):
-				line, column = current_tab.get_current_line_column()
-				self.script = jedi.Script(path=current_tab.file_path, environment=jedi.api.environment.get_default_environment())
-				try:
-					completions = self.script.complete(line=line, column=column)
-					words = [c.name for c in completions]
-					self.completer.model().setStringList(words)
-					self.tab_widget.currentWidget().jscript = self.script
-					self.terminal.jscript = self.script
-				except:
-					pass
-	def updateCompleterWords(self):
-		current_tab = self.tab_widget.currentWidget()
-		line, column = current_tab.get_current_line_column()
-		completions = self.script.complete(line=line, column=column)
-		words = [c.name for c in completions]
-		self.completer.model().setStringList(words)
+		tab = self.tab_widget.currentWidget()
+		if not isinstance(tab, CodeEditor) or not tab.file_path.endswith('.py'):
+			return
+		line, column = tab.get_current_line_column()
+		script = jedi.Script(code=tab.toPlainText(), path=tab.file_path)
+		tab.jscript = self.terminal.jscript = script
+		try:
+			completions = script.complete(line=line, column=column)
+		except ValueError:
+			# Qt and Jedi can disagree on columns after multi-unit characters.
+			completions = []
+		self.completer.model().setStringList([c.name for c in completions])
+		prefix = self.completer.completionPrefix()
+		if tab.hasFocus() and prefix and tab.textUnderCursor() == prefix:
+			tab.show_completions()
+
 	def show_context_menu(self, position):
 		index = self.tree.indexAt(position)
 		if not index.isValid():
